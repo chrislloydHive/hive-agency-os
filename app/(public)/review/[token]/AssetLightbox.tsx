@@ -20,10 +20,6 @@ import { reviewFileDownloadHref } from './ReviewSection';
 import { Html5AdFrame } from './Html5AdFrame';
 import { html5DownloadUrl, parseHtml5PortalFileId } from '@/lib/review/html5PortalIds';
 import type { ReviewState } from './ReviewPortalClient';
-import {
-  isPortalFfmpegTranscodeEnabled,
-  transcodeReviewVideoToPlayableH264,
-} from '@/lib/review/client/transcodeForPortalPreview';
 import { REVIEW_APPROVE_BUTTON_CLASS, REVIEW_APPROVED_INDICATOR_CLASS } from './reviewAssetUtils';
 import MuxPlayer from '@mux/mux-player-react';
 import {
@@ -32,7 +28,66 @@ import {
   reviewTacticPrefersAnimatedMuxPreview,
 } from '@/lib/review/muxThumbnail';
 
-type VideoBoxPhase = 'native' | 'transcoding' | 'h264' | 'unavailable';
+type MediaPhase = 'loading' | 'ready' | 'error';
+
+const MEDIA_LOAD_TIMEOUT_MS = 20_000;
+
+function MediaLoadingStatus({
+  label,
+  progress,
+}: {
+  label: string;
+  progress: number | null;
+}) {
+  return (
+    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-gray-900/75 px-6 text-center">
+      <div
+        className="h-8 w-8 animate-spin rounded-full border-2 border-gray-600 border-t-amber-500"
+        aria-hidden
+      />
+      <p className="text-sm text-gray-100">{label}</p>
+      <div
+        className="h-1.5 w-full max-w-xs overflow-hidden rounded bg-gray-700"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress == null ? undefined : Math.round(progress * 100)}
+      >
+        <div
+          className="h-full bg-amber-500 transition-all duration-200"
+          style={{ width: progress == null ? '35%' : `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function MediaFailed({
+  message,
+  downloadHref,
+  fileName,
+}: {
+  message: string;
+  downloadHref: string;
+  fileName: string;
+}) {
+  return (
+    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-gray-900/90 px-6 text-center">
+      <p className="max-w-md text-sm text-gray-200">{message}</p>
+      <a
+        href={downloadHref}
+        className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-gray-900 hover:bg-amber-400"
+      >
+        Download {fileName}
+      </a>
+    </div>
+  );
+}
+
+function bufferedFraction(el: HTMLMediaElement): number | null {
+  if (!Number.isFinite(el.duration) || el.duration <= 0 || el.buffered.length === 0) return null;
+  return el.buffered.end(el.buffered.length - 1) / el.duration;
+}
 
 /** Fill the stage and letterbox — never use intrinsic height (that clips tall banners). */
 const FIT_CONTAIN: CSSProperties = {
@@ -176,7 +231,53 @@ function LightboxMuxVideo({
           }}
         />
         )}
+        {!isDisplay && !playing && !failed ? <MediaLoadingStatus label="Loading video…" progress={null} /> : null}
       </FittedFrame>
+    </MediaStage>
+  );
+}
+
+function LightboxImage({
+  src,
+  alt,
+  downloadHref,
+  fileName,
+}: {
+  src: string;
+  alt: string;
+  downloadHref: string;
+  fileName: string;
+}) {
+  const [phase, setPhase] = useState<MediaPhase>('loading');
+
+  useEffect(() => {
+    setPhase('loading');
+    const timer = window.setTimeout(() => {
+      setPhase((current) => (current === 'loading' ? 'error' : current));
+    }, MEDIA_LOAD_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [src]);
+
+  return (
+    <MediaStage>
+      <div className="relative h-full w-full">
+        {phase === 'loading' ? <MediaLoadingStatus label="Loading image…" progress={null} /> : null}
+        {phase === 'error' ? (
+          <MediaFailed
+            message="This image didn’t load."
+            downloadHref={downloadHref}
+            fileName={fileName}
+          />
+        ) : null}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={src}
+          alt={alt}
+          style={{ ...FIT_CONTAIN, visibility: phase === 'ready' ? 'visible' : 'hidden' }}
+          onLoad={() => setPhase('ready')}
+          onError={() => setPhase('error')}
+        />
+      </div>
     </MediaStage>
   );
 }
@@ -188,142 +289,54 @@ function LightboxVideoPreview({
   src: string;
   fileName: string;
 }) {
-  const [phase, setPhase] = useState<VideoBoxPhase>('native');
-  const [tcProgress, setTcProgress] = useState(0);
-  const [tcLabel, setTcLabel] = useState('Preparing…');
-  const [h264Url, setH264Url] = useState<string | null>(null);
-  const transcodeTried = useRef(false);
+  const [phase, setPhase] = useState<MediaPhase>('loading');
+  const [progress, setProgress] = useState<number | null>(null);
   const dl = reviewFileDownloadHref(src);
 
   useEffect(() => {
-    setPhase('native');
-    transcodeTried.current = false;
-    setTcProgress(0);
-    setTcLabel('Preparing…');
-    setH264Url(null);
+    setPhase('loading');
+    setProgress(null);
+    const timer = window.setTimeout(() => {
+      setPhase((current) => (current === 'loading' ? 'error' : current));
+    }, MEDIA_LOAD_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
   }, [src]);
 
-  useEffect(
-    () => () => {
-      if (h264Url) URL.revokeObjectURL(h264Url);
-    },
-    [h264Url],
-  );
-
-  useEffect(() => {
-    if (phase !== 'transcoding') return;
-    const ac = new AbortController();
-    (async () => {
-      try {
-        const url = await transcodeReviewVideoToPlayableH264(
-          src,
-          fileName,
-          (p) => {
-            if (p.phase === 'load') {
-              setTcLabel('Loading video converter (one-time download, ~30 MB)…');
-            } else if (p.phase === 'fetch') {
-              setTcLabel('Downloading from review…');
-            } else {
-              setTcLabel('Converting to browser-friendly H.264…');
-              setTcProgress(p.progress);
-            }
-          },
-          ac.signal,
-        );
-        if (ac.signal.aborted) {
-          URL.revokeObjectURL(url);
-          return;
-        }
-        setH264Url((prev) => {
-          if (prev) URL.revokeObjectURL(prev);
-          return url;
-        });
-        setPhase('h264');
-      } catch (e) {
-        if (e instanceof DOMException && e.name === 'AbortError') return;
-        console.warn('[LightboxVideo] in-browser transcode failed:', e);
-        setPhase('unavailable');
-      }
-    })();
-    return () => ac.abort();
-  }, [phase, fileName, src]);
-
-  if (phase === 'h264' && h264Url) {
-    return (
-      <MediaStage>
-        <p className="pointer-events-none absolute left-0 right-0 top-0 z-10 text-center text-xs text-emerald-400/90">
-          Playing a converted H.264 preview in the browser (original file is unchanged).
-        </p>
-        <video
-          src={h264Url}
-          style={FIT_CONTAIN}
-          controls
-          playsInline
-          preload="metadata"
-          onError={() => setPhase('unavailable')}
-        />
-      </MediaStage>
-    );
-  }
-
-  if (phase === 'transcoding') {
-    return (
-      <MediaStage>
-      <div className="flex h-full w-full max-w-md flex-col items-center justify-center gap-4 rounded-lg bg-gray-800/90 p-6 text-center">
-        <p className="text-sm text-gray-200">{tcLabel}</p>
-        {tcProgress > 0 && (
-          <div className="h-1.5 w-full max-w-xs overflow-hidden rounded bg-gray-700">
-            <div
-              className="h-full bg-amber-500 transition-all duration-300"
-              style={{ width: `${Math.round(tcProgress * 100)}%` }}
-            />
-          </div>
-        )}
-        <p className="text-xs text-gray-500">This runs once in your tab; long clips may take a minute.</p>
-      </div>
-      </MediaStage>
-    );
-  }
-
-  if (phase === 'unavailable') {
-    return (
-      <MediaStage>
-      <div className="flex h-full w-full max-w-md flex-col items-center justify-center gap-4 rounded-lg bg-gray-800/90 p-6 text-center">
-        <p className="text-sm text-gray-300">
-          This browser can’t play this file.
-          <span className="text-gray-400">
-            {' '}
-            Download it and open it in QuickTime or VLC. You can still approve it here.
-          </span>
-        </p>
-        <a
-          href={dl}
-          className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-gray-900 hover:bg-amber-400"
-        >
-          Download {fileName}
-        </a>
-      </div>
-      </MediaStage>
-    );
-  }
+  const noteProgress = (el: HTMLVideoElement) => {
+    const fraction = bufferedFraction(el);
+    if (fraction != null) setProgress(fraction);
+  };
 
   return (
     <MediaStage>
-    <video
-      src={src}
-      style={FIT_CONTAIN}
-      controls
-      playsInline
-      preload="metadata"
-      onError={() => {
-        if (isPortalFfmpegTranscodeEnabled() && !transcodeTried.current) {
-          transcodeTried.current = true;
-          setPhase('transcoding');
-        } else {
-          setPhase('unavailable');
-        }
-      }}
-    />
+      <div className="relative h-full w-full">
+        {phase === 'loading' ? <MediaLoadingStatus label="Loading video…" progress={progress} /> : null}
+        {phase === 'error' ? (
+          <MediaFailed
+            message="This video didn’t start. Download it and open it in QuickTime or VLC. You can still approve it here."
+            downloadHref={dl}
+            fileName={fileName}
+          />
+        ) : null}
+        <video
+          key={src}
+          src={src}
+          style={{ ...FIT_CONTAIN, visibility: phase === 'ready' ? 'visible' : 'hidden' }}
+          controls
+          playsInline
+          preload="metadata"
+          onLoadedData={(e) => {
+            noteProgress(e.currentTarget);
+            setPhase('ready');
+          }}
+          onCanPlay={(e) => {
+            noteProgress(e.currentTarget);
+            setPhase('ready');
+          }}
+          onProgress={(e) => noteProgress(e.currentTarget)}
+          onError={() => setPhase('error')}
+        />
+      </div>
     </MediaStage>
   );
 }
@@ -713,16 +726,15 @@ export default function AssetLightbox({
   };
 
   const formatDate = (dateStr: string) => {
-    try {
-      return new Date(dateStr).toLocaleString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      });
-    } catch {
-      return '';
-    }
+    const date = new Date(dateStr);
+    if (Number.isNaN(date.getTime())) return '';
+    return new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone: 'UTC',
+    }).format(date);
   };
 
   const overlay = (
@@ -805,10 +817,12 @@ export default function AssetLightbox({
             </MediaStage>
           )}
           {!html5 && isImage && (
-            <MediaStage>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={src} alt={asset.name} style={FIT_CONTAIN} />
-            </MediaStage>
+            <LightboxImage
+              src={src}
+              alt={asset.name}
+              downloadHref={`${src}&dl=1`}
+              fileName={asset.name}
+            />
           )}
           {!html5 && isVideo &&
             (() => {
@@ -827,11 +841,11 @@ export default function AssetLightbox({
               if (ms === 'preparing') {
                 return (
                   <MediaStage>
-                    <div className="flex h-full w-full flex-col items-center justify-center gap-3 rounded-lg bg-gray-800/90 p-6 text-center">
-                      <p className="text-sm text-gray-200">Transcoding on Mux…</p>
-                      <p className="text-xs text-gray-500">
-                        Usually completes within a minute or two. Refresh the page to check again.
-                      </p>
+                    <div className="relative h-full w-full">
+                      <MediaLoadingStatus
+                        label="Preparing video… refresh in a minute if it is still working."
+                        progress={null}
+                      />
                     </div>
                   </MediaStage>
                 );

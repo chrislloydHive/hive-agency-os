@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { inferMimeTypeFromFilename } from '@/lib/review/reviewMediaDisplay';
 
 type ReviewAudioPlayerProps = {
   src: string;
@@ -9,74 +8,80 @@ type ReviewAudioPlayerProps = {
   className?: string;
 };
 
+const AUDIO_LOAD_TIMEOUT_MS = 20_000;
+
 /**
- * Loads review audio via fetch (no Range probe) into a blob URL so playback
- * does not depend on the proxy's Range/206 behavior in <audio src>.
+ * Plays the review file proxy directly. The proxy honors Range, so the
+ * browser can start an MP3 without downloading the whole file first.
  */
 export function ReviewAudioPlayer({ src, fileName, className }: ReviewAudioPlayerProps) {
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [progress, setProgress] = useState<number | null>(null);
 
   useEffect(() => {
-    const ac = new AbortController();
     setPhase('loading');
-    setObjectUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return null;
-    });
+    setProgress(null);
+    const timer = window.setTimeout(() => {
+      setPhase((current) => (current === 'loading' ? 'error' : current));
+    }, AUDIO_LOAD_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [src]);
 
-    (async () => {
-      try {
-        const res = await fetch(src, { signal: ac.signal, cache: 'no-store' });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        let blob = await res.blob();
-        const inferred = inferMimeTypeFromFilename(fileName);
-        if (
-          inferred &&
-          (!blob.type || blob.type === 'application/octet-stream')
-        ) {
-          blob = new Blob([await blob.arrayBuffer()], { type: inferred });
-        }
-        if (ac.signal.aborted) return;
-        setObjectUrl(URL.createObjectURL(blob));
-        setPhase('ready');
-      } catch {
-        if (ac.signal.aborted) return;
-        setPhase('error');
-      }
-    })();
-
-    return () => {
-      ac.abort();
-      setObjectUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return null;
-      });
-    };
-  }, [src, fileName]);
-
-  if (phase === 'loading') {
-    return <p className="text-sm text-gray-400">Loading audio…</p>;
-  }
-
-  if (phase === 'error' || !objectUrl) {
-    return (
-      <div className="flex flex-col items-center gap-2 text-center">
-        <p className="text-sm text-red-400">Could not load audio preview.</p>
-        <a
-          href={`${src}${src.includes('?') ? '&' : '?'}dl=1`}
-          className="text-sm text-amber-400 hover:text-amber-300"
-        >
-          Download file
-        </a>
-      </div>
-    );
-  }
+  const downloadHref = `${src}${src.includes('?') ? '&' : '?'}dl=1`;
 
   return (
-    // eslint-disable-next-line jsx-a11y/media-has-caption
-    <audio src={objectUrl} controls preload="metadata" className={className} />
+    <div className="relative flex w-full min-w-0 flex-col items-center gap-3">
+      {phase === 'loading' ? (
+        <div className="flex w-full max-w-xs flex-col items-center gap-3 text-center">
+          <div
+            className="h-8 w-8 animate-spin rounded-full border-2 border-gray-600 border-t-amber-500"
+            aria-hidden
+          />
+          <p className="text-sm text-gray-200">Loading audio…</p>
+          <div
+            className="h-1.5 w-full overflow-hidden rounded bg-gray-700"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress == null ? undefined : Math.round(progress * 100)}
+          >
+            <div
+              className="h-full bg-amber-500 transition-all duration-200"
+              style={{ width: progress == null ? '35%' : `${Math.round(progress * 100)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+      {phase === 'error' ? (
+        <div className="flex flex-col items-center gap-2 text-center">
+          <p className="text-sm text-gray-200">This audio didn’t start. You can still download it.</p>
+          <a href={downloadHref} className="text-sm font-medium text-amber-400 hover:text-amber-300">
+            Download {fileName}
+          </a>
+        </div>
+      ) : null}
+      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+      <audio
+        key={src}
+        src={src}
+        controls
+        preload="metadata"
+        className={phase === 'ready' ? className : 'sr-only'}
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          if (Number.isFinite(el.duration) && el.duration > 0 && el.buffered.length > 0) {
+            setProgress(el.buffered.end(el.buffered.length - 1) / el.duration);
+          }
+          setPhase('ready');
+        }}
+        onCanPlay={() => setPhase('ready')}
+        onProgress={(e) => {
+          const el = e.currentTarget;
+          if (!Number.isFinite(el.duration) || el.duration <= 0 || el.buffered.length === 0) return;
+          setProgress(el.buffered.end(el.buffered.length - 1) / el.duration);
+        }}
+        onError={() => setPhase('error')}
+      />
+    </div>
   );
 }

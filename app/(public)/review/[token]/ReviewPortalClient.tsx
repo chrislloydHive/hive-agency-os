@@ -849,13 +849,13 @@ function ReviewPortalClientInner({
               </button>
             )}
             {(isRefreshing || lastRefreshedAt || refreshError) && (
-              <p className="text-xs text-gray-500">
+              <p className="text-xs text-gray-500" suppressHydrationWarning>
                 {isRefreshing
                   ? 'Refreshing assets…'
                   : refreshError
                     ? `Asset refresh failed (${refreshError})`
                     : lastRefreshedAt
-                      ? `Last refreshed: ${new Date(lastRefreshedAt).toLocaleTimeString()}`
+                      ? `Last refreshed: ${new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(new Date(lastRefreshedAt))}`
                       : null}
               </p>
             )}

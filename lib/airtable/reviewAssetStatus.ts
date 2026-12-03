@@ -266,17 +266,22 @@ export function statusRecordForDriveFile(
   return statusMap.get(keyFrom(token.trim(), driveFileId.trim()));
 }
 
-function isMuxReadyForPortal(rec: StatusRecord): boolean {
-  return (rec.muxStatus ?? '').toLowerCase() === 'ready' && Boolean(rec.muxPlaybackId?.trim());
+function muxPreferenceRank(rec: StatusRecord): number {
+  const status = (rec.muxStatus ?? '').toLowerCase();
+  const hasPlayback = Boolean(rec.muxPlaybackId?.trim());
+  if (status === 'ready' && hasPlayback) return 3;
+  if (status === 'preparing' || hasPlayback) return 2;
+  return 0;
 }
 
-function preferDuplicateStatusRecord(existing: StatusRecord, incoming: StatusRecord): StatusRecord {
+/** Same Drive file, two CRAS rows: keep the approved row, otherwise the one Mux can play. */
+export function preferDuplicateStatusRecord(existing: StatusRecord, incoming: StatusRecord): StatusRecord {
   let picked: StatusRecord;
   if (!existing.assetApprovedClient && incoming.assetApprovedClient) picked = incoming;
   else if (existing.assetApprovedClient && !incoming.assetApprovedClient) picked = existing;
-  else if (isMuxReadyForPortal(incoming) && !isMuxReadyForPortal(existing)) picked = incoming;
-  else if (isMuxReadyForPortal(existing) && !isMuxReadyForPortal(incoming)) picked = existing;
-  else picked = existing;
+  else if (muxPreferenceRank(incoming) !== muxPreferenceRank(existing)) {
+    picked = muxPreferenceRank(incoming) > muxPreferenceRank(existing) ? incoming : existing;
+  } else picked = existing;
   // Unchecked / Hidden on either duplicate must win — otherwise the portal keeps
   // showing a file after the row the user edited is not the mux/approved duplicate.
   return {

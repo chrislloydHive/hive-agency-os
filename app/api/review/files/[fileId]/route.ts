@@ -28,6 +28,7 @@ import {
   exportGoogleWorkspaceFile,
 } from '@/lib/google/driveClient';
 import { resolveInlineContentType } from '@/lib/review/reviewMediaDisplay';
+import { readUpstreamHeader } from '@/lib/review/upstreamResponseHeader';
 import { driveThumbnailUrlAtSize } from '@/lib/review/driveThumbnail';
 import { driveErrorsSuggestServiceAccountFallback, flattenGoogleDriveError } from '@/lib/review/googleDriveErrors';
 import { followDriveShortcut } from '@/lib/review/followDriveShortcut';
@@ -121,20 +122,9 @@ function checkRateLimit(ip: string): boolean {
   return true;
 }
 
-/** Axios/gaxios mixes header casing; normalize lookup. */
-function getRespHeader(
-  headers: Record<string, unknown> | undefined,
-  name: string,
-): string | undefined {
-  if (!headers) return undefined;
-  const want = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() !== want) continue;
-    if (v == null) return undefined;
-    if (Array.isArray(v)) return v[0] != null ? String(v[0]) : undefined;
-    return String(v);
-  }
-  return undefined;
+/** gaxios returns a Fetch Headers object. Object.entries() on it is empty. */
+function getRespHeader(headers: unknown, name: string): string | undefined {
+  return readUpstreamHeader(headers, name);
 }
 
 /** Build disposition + CORS headers shared by GET and HEAD. */
@@ -409,13 +399,13 @@ export async function GET(
       return new NextResponse(webStream, { status: 200, headers });
     }
 
-    // Regular binary: forward Range to Drive for video/images. Never forward Range for
-    // audio — Drive may answer 206 and Vercel strips Content-Range, which breaks <audio>.
-    const isAudio = contentTypeForResponse.toLowerCase().startsWith('audio/');
+    // Forward Range so <video>/<audio> can start from a 206. A 206 without
+    // Content-Range is invalid and the browser aborts it, which used to send
+    // the lightbox into a full-file download.
     const streamOpts = {
       responseType: 'stream' as const,
       validateStatus: (): boolean => true,
-      ...(rangeHeader && !isAudio ? { headers: { Range: rangeHeader } } : {}),
+      ...(rangeHeader ? { headers: { Range: rangeHeader } } : {}),
     };
 
     let mediaRes;
@@ -519,12 +509,38 @@ export async function GET(
       return jsonError(upstreamStatus === 404 ? 404 : 502, 'File not accessible');
     }
 
-    const rawHeaders = mediaRes.headers as Record<string, unknown>;
-    const upstreamLen = getRespHeader(rawHeaders, 'content-length');
-    const upstreamRange = getRespHeader(rawHeaders, 'content-range');
-    const upstreamAcceptRanges = getRespHeader(rawHeaders, 'accept-ranges');
+    let rawHeaders: unknown = mediaRes.headers;
+    let upstreamLen = getRespHeader(rawHeaders, 'content-length');
+    let upstreamRange = getRespHeader(rawHeaders, 'content-range');
+    let upstreamAcceptRanges = getRespHeader(rawHeaders, 'accept-ranges');
+    let stream = mediaRes.data as Readable;
 
-    const stream = mediaRes.data as Readable;
+    // A 206 with no Content-Range makes <video>/<audio> abort the request.
+    if (upstreamStatus === 206 && !upstreamRange) {
+      destroyIfStream(stream);
+      console.warn('[review/files] 206 without Content-Range; refetching full file', {
+        fileId: fileId.slice(0, 12),
+      });
+      const fullRes = await withTimeout(
+        drive.files.get({ fileId, alt: 'media', supportsAllDrives: true }, {
+          responseType: 'stream' as const,
+          validateStatus: (): boolean => true,
+        }),
+        120_000,
+        `drive.files.get media(full) fileId=${fileId}`,
+      );
+      if (fullRes.status !== 200) {
+        destroyIfStream(fullRes.data);
+        return jsonError(502, 'File not accessible');
+      }
+      mediaRes = fullRes;
+      upstreamStatus = fullRes.status;
+      rawHeaders = fullRes.headers;
+      upstreamLen = getRespHeader(rawHeaders, 'content-length');
+      upstreamRange = getRespHeader(rawHeaders, 'content-range');
+      upstreamAcceptRanges = getRespHeader(rawHeaders, 'accept-ranges');
+      stream = fullRes.data as Readable;
+    }
 
     const baseHeaders = inlineFileResponseHeaders(
       contentTypeForResponse,
@@ -533,59 +549,11 @@ export async function GET(
       finalFileName,
     );
 
-    // Audio: always buffer a full 200 from Drive (Range is not forwarded above).
-    // Respond with 200 + Content-Length only — never 206/Content-Range (browsers and
-    // Vercel mishandle those for <audio>). Review MP3s are small; videos still stream.
-    const AUDIO_MAX_BYTES = 32 * 1024 * 1024;
-    if (isAudio) {
-      let audioStream: Readable = stream;
-      if (upstreamStatus !== 200) {
-        destroyIfStream(stream);
-        if (upstreamStatus === 206) {
-          console.warn('[review/files] audio upstream 206; refetching without Range', {
-            fileId: fileId.slice(0, 12),
-          });
-          const fullRes = await withTimeout(
-            drive.files.get({ fileId, alt: 'media', supportsAllDrives: true }, {
-              responseType: 'stream' as const,
-              validateStatus: (): boolean => true,
-            }),
-            120_000,
-            `drive.files.get media(audio full) fileId=${fileId}`,
-          );
-          if (fullRes.status !== 200) {
-            destroyIfStream(fullRes.data);
-            return jsonError(502, 'File not accessible');
-          }
-          audioStream = fullRes.data as Readable;
-        } else {
-          return jsonError(502, 'File not accessible');
-        }
-      }
-      const chunks: Buffer[] = [];
-      for await (const c of audioStream) {
-        chunks.push(typeof c === 'string' ? Buffer.from(c) : (c as Buffer));
-      }
-      const full = Buffer.concat(chunks);
-      const total = full.length;
-      if (total > AUDIO_MAX_BYTES) {
-        return jsonError(413, 'Audio file too large for preview');
-      }
-      baseHeaders.set('Content-Length', String(total));
-      console.log(
-        '[review/files] audio buffered 200',
-        total,
-        'clientRangeIgnored',
-        !!rangeHeader,
-        'mimeType',
-        contentTypeForResponse,
-      );
-      const body = req.method === 'HEAD' ? null : new Uint8Array(full);
-      return new NextResponse(body, { status: 200, headers: baseHeaders });
-    }
-
-    // Non-audio (and audio that already has Content-Range/Length): stream as before.
     const finalStatus = upstreamStatus === 206 ? 206 : 200;
+    if (finalStatus === 206) {
+      // Don't let the edge cache a partial body and replay it as a 200.
+      baseHeaders.set('Cache-Control', 'private, no-store');
+    }
     if (req.method === 'HEAD') {
       destroyIfStream(stream);
       console.log(

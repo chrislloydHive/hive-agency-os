@@ -353,17 +353,20 @@ function SelectAllUnapprovedCheckbox({
 }
 
 function formatApprovedAt(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-  } catch {
-    return iso;
-  }
+  return formatReviewDate(iso, true);
+}
+
+function formatReviewDate(iso: string | null | undefined, withTime = false): string {
+  if (!iso?.trim()) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso ?? '';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+    ...(withTime ? { hour: 'numeric', minute: '2-digit' } : {}),
+  }).format(date);
 }
 
 export default function ReviewSection({
@@ -926,7 +929,7 @@ export default function ReviewSection({
                         {comment.authorEmail && (
                           <span className="text-xs text-gray-500">({comment.authorEmail})</span>
                         )}
-                        <span className="text-xs text-gray-600">
+                        <span className="text-xs text-gray-600" suppressHydrationWarning>
                           {formatRelativeTime(comment.createdAt)}
                         </span>
                       </div>
@@ -998,19 +1001,14 @@ function formatRelativeTime(iso: string): string {
     if (diffMins < 60) return `${diffMins}m ago`;
     if (diffHours < 24) return `${diffHours}h ago`;
     if (diffDays < 7) return `${diffDays}d ago`;
-    return date.toLocaleDateString();
+    return formatReviewDate(iso);
   } catch {
     return '';
   }
 }
 
 function formatShortDate(iso: string | null | undefined): string {
-  if (!iso || !iso.trim()) return '';
-  try {
-    return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  } catch {
-    return '';
-  }
+  return formatReviewDate(iso);
 }
 
 // ============================================================================
@@ -1462,7 +1460,7 @@ function AssetDetailsLine({ asset }: { asset: { approvedAt?: string | null; appr
     parts.push(`Last seen ${formatShortDate(asset.lastSeenAt)}`);
   }
   if (parts.length === 0) return null;
-  return <p className="mt-0.5 text-xs text-gray-500" title={parts.join(' ')}>{parts[0]}</p>;
+  return <p className="mt-0.5 text-xs text-gray-500" title={parts.join(' ')} suppressHydrationWarning>{parts[0]}</p>;
 }
 
 function statusBadgeLabel(state: ReviewState | undefined): string {
