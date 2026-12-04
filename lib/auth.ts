@@ -2,7 +2,7 @@ import { NextAuthOptions } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 
 // Admin email whitelist - only these emails can access the OS
-const ADMIN_EMAILS = process.env.ADMIN_EMAILS?.split(',').map(email => email.trim()) || [];
+const ADMIN_EMAILS = process.env.ADMIN_EMAILS?.split(',').map(email => email.trim().toLowerCase()) || [];
 
 // Validate OAuth credentials at startup
 const googleClientId = process.env.NEXTAUTH_GOOGLE_CLIENT_ID;
@@ -24,9 +24,9 @@ export const authOptions: NextAuthOptions = {
   ],
 
   callbacks: {
-    async signIn({ user }) {
+    async signIn({ user, profile }) {
       // Only allow sign-in if email is in the admin whitelist
-      if (user.email && ADMIN_EMAILS.includes(user.email)) {
+      if (user.email && (profile as { email_verified?: boolean } | undefined)?.email_verified === true && ADMIN_EMAILS.includes(user.email.toLowerCase())) {
         return true;
       }
       // Reject sign-in for non-admin users
