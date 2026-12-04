@@ -29,7 +29,6 @@ import {
 } from '@/lib/inngest/functions/weekly-brief';
 import { partnerDeliveryRequested } from '@/lib/inngest/functions/partner-delivery-requested';
 import { partnerDeliveryProbe } from '@/lib/inngest/functions/partner-delivery-probe';
-import { ingestCreativeFilesScheduled } from '@/lib/inngest/functions/ingestCreativeFiles';
 import { productionFolderMirrorScheduled } from '@/lib/inngest/functions/production-folder-mirror-scheduled';
 import { reviewMuxBackfillOnDemand } from '@/lib/inngest/functions/review-mux-backfill';
 
@@ -62,8 +61,8 @@ const registeredFunctions = [
   partnerDeliveryRequested,
   // Probe function for debugging event delivery
   partnerDeliveryProbe,
-  // Creative ingestion: poll CRH folders → create CRAS records
-  ingestCreativeFilesScheduled,
+  // Creative files are discovered on portal load/refresh and explicit ingest;
+  // no recurring scan of every project. Video preparation remains on demand.
   reviewMuxBackfillOnDemand,
   // Internal production → partner production folder mirror (daily)
   productionFolderMirrorScheduled,

@@ -10,6 +10,7 @@ import { CREATIVE_REVIEW_ASSET_STATUS_TABLE } from '@/lib/airtable/deliveryWrite
 import { updateAssetStatusDeliveryError } from '@/lib/airtable/reviewAssetDelivery';
 import { DELIVERY_BATCH_ID_FIELD } from '@/lib/airtable/reviewAssetStatus';
 import { deliverApprovedCras } from '@/lib/delivery/deliverApprovedCras';
+import { ensurePartnerDeliverySetup } from '@/lib/delivery/ensurePartnerDeliverySetup';
 import {
   getBatchDetails,
   getDeliveryContextByProjectId,
@@ -241,6 +242,38 @@ export async function triggerPartnerDeliveryForCras(
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             console.error(`[triggerPartnerDeliveryForCras] Path 4 failed:`, msg);
+          }
+        }
+      }
+
+      // Historically the five-minute creative-ingest cron provisioned missing
+      // partner batches for older projects. Do that only on an actual approval.
+      if (!batchRecordId && crasRecord) {
+        const projectId = projectRecordIdFromCrasFields(crasRecord.fields);
+        if (projectId) {
+          try {
+            const projectsBase = getProjectsBase();
+            const project = await projectsBase(AIRTABLE_TABLES.PROJECTS).find(projectId);
+            const fields = project.fields as Record<string, unknown>;
+            const projectName = ['Project Name (Job #)', 'Project', 'Name', 'Project Name', 'Title']
+              .map((key) => fields[key])
+              .find((value): value is string => typeof value === 'string' && !!value.trim());
+            if (projectName) {
+              const setup = await ensurePartnerDeliverySetup({ projectId, projectName: projectName.trim() });
+              if (setup.status === 'created') {
+                batchRecordId = setup.batchRecordId;
+              } else if (setup.status === 'exists') {
+                batchRecordId = setup.existingBatchRecordId;
+                if (!batchRecordId) {
+                  // A matching legacy batch may exist by name; use the project-linked batch only.
+                  const batches = await listBatchesByProjectId(projectId);
+                  batchRecordId = batches[0]?.batchRecordId;
+                }
+              }
+              if (batchRecordId) resolutionPath = 'approval-on-demand:partner-batch';
+            }
+          } catch (err) {
+            console.error('[triggerPartnerDeliveryForCras] On-demand batch provisioning failed:', err);
           }
         }
       }
