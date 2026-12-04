@@ -29,7 +29,6 @@ import {
 } from '@/lib/inngest/functions/weekly-brief';
 import { partnerDeliveryRequested } from '@/lib/inngest/functions/partner-delivery-requested';
 import { partnerDeliveryProbe } from '@/lib/inngest/functions/partner-delivery-probe';
-import { productionFolderMirrorScheduled } from '@/lib/inngest/functions/production-folder-mirror-scheduled';
 import { reviewMuxBackfillOnDemand } from '@/lib/inngest/functions/review-mux-backfill';
 
 // Get the serve handlers
@@ -64,8 +63,7 @@ const registeredFunctions = [
   // Creative files are discovered on portal load/refresh and explicit ingest;
   // no recurring scan of every project. Video preparation remains on demand.
   reviewMuxBackfillOnDemand,
-  // Internal production → partner production folder mirror (daily)
-  productionFolderMirrorScheduled,
+  // Deliver approved assets via the explicit approval path; never mirror whole projects.
 ];
 
 // Log registered functions at boot (once per process)
