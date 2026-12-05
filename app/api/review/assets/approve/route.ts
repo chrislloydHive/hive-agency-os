@@ -103,6 +103,7 @@ export async function POST(req: NextRequest) {
       deliveryBatchId,
       triggeredBy: 'review-assets-approve',
       execute: true,
+      oidcToken: req.headers.get('x-vercel-oidc-token')?.trim() || undefined,
     });
     if (!deliveryResult.ok) {
       console.error('[approve] Partner delivery failed:', deliveryResult.error);

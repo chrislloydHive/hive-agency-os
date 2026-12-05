@@ -126,6 +126,7 @@ export async function POST(req: NextRequest) {
         deliveryBatchId,
         triggeredBy: 'review-assets-bulk-approve',
         execute: true,
+        oidcToken: req.headers.get('x-vercel-oidc-token')?.trim() || undefined,
       });
       if (!dr.ok) {
         console.error('[bulk-approve] Partner delivery failed:', crasRecordId, dr.error);

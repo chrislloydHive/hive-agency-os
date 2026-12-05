@@ -35,6 +35,11 @@ describe('approval-triggered partner batch setup', () => {
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(mocks.deliver).toHaveBeenCalledWith(expect.objectContaining({ batchRecordId: 'recExisting' }));
   });
+  it('forwards request identity to approved delivery', async () => {
+    mocks.listBatches.mockResolvedValue([{ batchRecordId: 'recExisting', batchId: '323CAR Holiday - Brkthru' }]);
+    await triggerPartnerDeliveryForCras({ crasRecordId: 'recAsset', execute: true, oidcToken: 'mock-identity' });
+    expect(mocks.deliver).toHaveBeenCalledWith(expect.objectContaining({ oidcToken: 'mock-identity' }));
+  });
   it('does not deliver when setup cannot resolve a batch', async () => {
     mocks.ensure.mockResolvedValue({ status: 'error', error: 'unavailable' });
     expect(await triggerPartnerDeliveryForCras({ crasRecordId: 'recAsset', execute: true })).toMatchObject({ ok: false, statusCode: 422 });

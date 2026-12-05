@@ -53,6 +53,7 @@ export async function POST(req: Request) {
     deliveryBatchRecordId: body.deliveryBatchRecordId,
     triggeredBy: body.triggeredBy,
     execute: true,
+    oidcToken: req.headers.get('x-vercel-oidc-token')?.trim() || undefined,
   });
 
   console.log('[delivery/partner/approved] result', {

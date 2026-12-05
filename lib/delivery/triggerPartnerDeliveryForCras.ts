@@ -71,6 +71,7 @@ export interface TriggerPartnerDeliveryForCrasInput {
    * Callers that leave it unset only enqueue the Inngest event.
    */
   execute?: boolean;
+  oidcToken?: string;
 }
 
 export type TriggerPartnerDeliveryForCrasResult =
@@ -329,6 +330,7 @@ export async function triggerPartnerDeliveryForCras(
         crasRecordId,
         batchRecordId,
         requestId: finalRequestId,
+        oidcToken: body.oidcToken,
       });
       if (!executed.ok) {
         return {

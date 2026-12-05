@@ -18,6 +18,7 @@ export interface DeliverApprovedCrasInput {
   crasRecordId: string;
   batchRecordId: string;
   requestId: string;
+  oidcToken?: string;
 }
 
 export type DeliverApprovedCrasResult =
@@ -111,7 +112,7 @@ export async function deliverApprovedCras(
         dryRun: false,
         // Omit projectName. The destination folder is the partner production
         // folder; tactic/variant (PMAX/Prospecting, …) are created directly under it.
-        oidcToken: process.env.VERCEL_OIDC_TOKEN ?? undefined,
+        oidcToken: input.oidcToken ?? process.env.VERCEL_OIDC_TOKEN ?? undefined,
       },
       requestId
     );
