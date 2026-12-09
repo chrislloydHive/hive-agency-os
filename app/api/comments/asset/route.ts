@@ -2,6 +2,7 @@
 // Asset-level comments API for the Client Review Portal.
 // Creates and reads comments from the canonical Comments table with Target Type = "Asset".
 
+import { REVIEW_TACTICS } from '@/lib/review/reviewTactics';
 import { NextRequest, NextResponse } from 'next/server';
 import { getBase, getCommentsBase, checkAirtableBaseHealth } from '@/lib/airtable';
 import { AIRTABLE_TABLES } from '@/lib/airtable/tables';
@@ -13,9 +14,7 @@ export const dynamic = 'force-dynamic';
 
 
 const VALID_VARIANTS = new Set(['Prospecting', 'Retargeting']);
-const VALID_TACTICS = new Set([
-  'Display', 'Social', 'Video', 'Audio', 'OOH', 'PMAX', 'Geofence', 'Search',
-]);
+const VALID_TACTICS = new Set<string>(REVIEW_TACTICS);
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 30;

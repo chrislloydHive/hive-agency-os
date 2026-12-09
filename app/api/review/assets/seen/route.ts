@@ -1,6 +1,7 @@
 // app/api/review/assets/seen/route.ts
 // POST: Mark asset as seen (open lightbox). Upserts Creative Review Asset Status.
 
+import { REVIEW_TACTICS } from '@/lib/review/reviewTactics';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveReviewProject } from '@/lib/review/resolveProject';
 import { detectVariantFromPath } from '@/lib/review/reviewVariantDetection';
@@ -10,9 +11,7 @@ export const dynamic = 'force-dynamic';
 
 const NO_STORE = { 'Cache-Control': 'no-store, max-age=0' } as const;
 
-const VALID_TACTICS = new Set([
-  'Audio', 'Display', 'Geofence', 'OOH', 'PMAX', 'Social', 'Video', 'Search',
-]);
+const VALID_TACTICS = new Set<string>(REVIEW_TACTICS);
 
 export async function POST(req: NextRequest) {
   let body: {

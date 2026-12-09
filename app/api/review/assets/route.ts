@@ -19,6 +19,7 @@ import {
   type StatusRecord,
 } from '@/lib/airtable/reviewAssetStatus';
 import { listPortalFolderChildren, resolveReviewVariantFolderMap } from '@/lib/review/reviewFolders';
+import { REVIEW_TACTICS, normalizeReviewTactic, isStandaloneReviewTactic, STANDALONE_REVIEW_VARIANT } from '@/lib/review/reviewTactics';
 import {
   isDriveFileEligibleForReviewPortal,
   hiddenPortalAssetNames,
@@ -50,19 +51,8 @@ import { parseHtml5PortalFileId } from '@/lib/review/html5PortalIds';
 export const dynamic = 'force-dynamic';
 
 const VARIANTS = ['Prospecting', 'Retargeting'] as const;
-const TACTICS = ['Audio', 'Display', 'Geofence', 'OOH', 'PMAX', 'Social', 'Video', 'Search'] as const;
-
-/** Normalize tactic name to canonical form (e.g., "PMax" → "PMAX", "Performance Max" → "PMAX"). */
-function normalizeTactic(name: string): string {
-  const lower = name.toLowerCase().trim();
-  if (lower === 'pmax' || lower === 'p-max' || lower === 'performance max' || lower === 'performancemax') {
-    return 'PMAX';
-  }
-  if (lower === 'ooh' || lower === 'out of home' || lower === 'out-of-home') {
-    return 'OOH';
-  }
-  return name.charAt(0).toUpperCase() + name.slice(1);
-}
+const TACTICS = REVIEW_TACTICS;
+const normalizeTactic = (name: string) => normalizeReviewTactic(name) ?? '';
 
 function partitionPortalCras(statusMap: Map<string, StatusRecord>): {
   allCrasRecords: StatusRecord[];
@@ -408,7 +398,8 @@ export async function GET(req: NextRequest) {
     let expandedHtml5PackageIds = new Set<string>();
     if (allowedFolderIds.size > 0) {
       try {
-        const children = await listPortalFolderChildren(drive, allowedFolderIds);
+        const standaloneFolderIds = new Set([...folderIdBySection].filter(([key]) => isStandaloneReviewTactic(key.split(':')[1])).map(([, id]) => id));
+        const children = await listPortalFolderChildren(drive, allowedFolderIds, standaloneFolderIds);
         listedFiles = children.map((child) => portalListedFileFromChild(child));
         const expanded = await expandHtml5DeliveryFiles(drive, listedFiles);
         listedFiles = expanded.files;
@@ -434,15 +425,17 @@ export async function GET(req: NextRequest) {
     const missingCras: Array<{ fileId: string; filename: string; tactic: string; variant: string }> = [];
     const seenMissing = new Set<string>();
     for (const file of listedFiles) {
-      if (
-        statusRecordForDriveFile(statusMap, token, file.listedId) ||
-        statusRecordForDriveFile(statusMap, token, file.fileId)
-      ) {
-        continue;
-      }
       const section = sectionByFolderId.get(file.folderId);
       if (!section) continue;
-      const fileId = file.listedId || file.fileId;
+      const existing = statusRecordForDriveFile(statusMap, token, file.listedId) ||
+        statusRecordForDriveFile(statusMap, token, file.fileId);
+      // A previously ingested standalone Pause Ad can have blank classification.
+      // Reconcile only its section fields, never its status or visibility.
+      const needsClassification = existing && isStandaloneReviewTactic(section.tactic) &&
+        (normalizeReviewTactic(existing.tactic ?? '') !== section.tactic ||
+          existing.variant !== STANDALONE_REVIEW_VARIANT);
+      if (existing && !needsClassification) continue;
+      const fileId = existing?.driveFileId || file.listedId || file.fileId;
       if (!fileId || seenMissing.has(fileId)) continue;
       seenMissing.add(fileId);
       missingCras.push({
@@ -464,7 +457,7 @@ export async function GET(req: NextRequest) {
           errors: ensured.errors,
           filenames: missingCras.map((file) => file.filename),
         });
-        if (ensured.created > 0) {
+        if (ensured.created > 0 || (ensured.reclassified ?? 0) > 0) {
           statusMap = await listAssetStatuses(token);
         }
       } catch (err) {
@@ -504,6 +497,7 @@ export async function GET(req: NextRequest) {
     // Initialize all sections (even empty ones)
     for (const variant of VARIANTS) {
       for (const tactic of TACTICS) {
+        if (isStandaloneReviewTactic(tactic) && variant !== STANDALONE_REVIEW_VARIANT) continue;
         sectionMap.set(`${variant}:${tactic}`, []);
       }
     }
@@ -521,7 +515,8 @@ export async function GET(req: NextRequest) {
       const variant = rawVariant ? rawVariant.charAt(0).toUpperCase() + rawVariant.slice(1) : '';
 
       const validTactic = TACTICS.includes(tactic as typeof TACTICS[number]);
-      const validVariant = VARIANTS.includes(variant as typeof VARIANTS[number]);
+      const validVariant = VARIANTS.includes(variant as typeof VARIANTS[number]) &&
+        (!isStandaloneReviewTactic(tactic) || variant === STANDALONE_REVIEW_VARIANT);
 
       if (expandedHtml5PackageIds.has(rec.driveFileId)) {
         skippedFiles.push({
@@ -598,6 +593,7 @@ export async function GET(req: NextRequest) {
     const sections: TacticSectionData[] = [];
     for (const variant of VARIANTS) {
       for (const tactic of TACTICS) {
+        if (isStandaloneReviewTactic(tactic) && variant !== STANDALONE_REVIEW_VARIANT) continue;
         const key = `${variant}:${tactic}`;
         const assets = sectionMap.get(key) ?? [];
         sections.push({

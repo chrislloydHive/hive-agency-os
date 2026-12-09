@@ -2,6 +2,7 @@
 // POST: Record as-of group approval (tactic::variant). Updates Approved At each time.
 // Uses client-sent approvedAt when valid so the timestamp reflects the user's action time.
 
+import { REVIEW_TACTICS } from '@/lib/review/reviewTactics';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveReviewProject } from '@/lib/review/resolveProject';
 import { resolveApprovedAt } from '@/lib/review/approvedAt';
@@ -12,9 +13,7 @@ export const dynamic = 'force-dynamic';
 
 const NO_STORE = { 'Cache-Control': 'no-store, max-age=0' } as const;
 
-const VALID_TACTICS = new Set([
-  'Audio', 'Display', 'Geofence', 'OOH', 'PMAX', 'Social', 'Video', 'Search',
-]);
+const VALID_TACTICS = new Set<string>(REVIEW_TACTICS);
 const VALID_VARIANTS = new Set(['Prospecting', 'Retargeting']);
 
 function isValidEmail(email: string): boolean {

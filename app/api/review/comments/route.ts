@@ -4,6 +4,7 @@
 // GET reads from Creative Review Comments (filter by project + fileId) so lightbox shows comments per asset.
 // Same token -> project resolution as /api/review/assets.
 
+import { REVIEW_TACTICS } from '@/lib/review/reviewTactics';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveOsBaseId } from '@/lib/airtable/bases';
 import { AIRTABLE_TABLES } from '@/lib/airtable/tables';
@@ -14,9 +15,7 @@ import { createComment, createCreativeReviewComment } from '@/lib/airtable/comme
 export const dynamic = 'force-dynamic';
 
 const VALID_VARIANTS = new Set(['Prospecting', 'Retargeting']);
-const VALID_TACTICS = new Set([
-  'Display', 'Social', 'Video', 'Audio', 'OOH', 'PMAX', 'Geofence', 'Search',
-]);
+const VALID_TACTICS = new Set<string>(REVIEW_TACTICS);
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 30;

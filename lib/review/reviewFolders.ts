@@ -7,34 +7,11 @@ import type { drive_v3 } from 'googleapis';
 import { getDriveClientWithServiceAccount } from '@/lib/google/driveClient';
 import { isReviewWordDoc } from '@/lib/review/reviewMediaDisplay';
 import { detectVariantFromPath } from '@/lib/review/reviewVariantDetection';
+import { REVIEW_TACTICS, VARIANT_REVIEW_TACTICS, PAUSE_AD_TACTIC, STANDALONE_REVIEW_VARIANT, normalizeReviewTactic, isStandaloneReviewTactic } from '@/lib/review/reviewTactics';
 
 const VARIANTS = ['Prospecting', 'Retargeting'] as const;
-const TACTICS = ['Audio', 'Display', 'Geofence', 'OOH', 'PMAX', 'Social', 'Video', 'Search'] as const;
-
-/**
- * Normalize tactic name to canonical form.
- * Handles variations like "PMax" → "PMAX", "Performance Max" → "PMAX", etc.
- */
-function normalizeTactic(name: string): string | null {
-  const lower = name.toLowerCase().trim();
-
-  // PMAX variations
-  if (lower === 'pmax' || lower === 'p-max' || lower === 'performance max' || lower === 'performancemax') {
-    return 'PMAX';
-  }
-  // OOH variations
-  if (lower === 'ooh' || lower === 'out of home' || lower === 'out-of-home') {
-    return 'OOH';
-  }
-  // Standard tactics (case-insensitive match)
-  for (const tactic of TACTICS) {
-    if (lower === tactic.toLowerCase()) {
-      return tactic;
-    }
-  }
-  // Not a recognized tactic
-  return null;
-}
+const TACTICS = REVIEW_TACTICS;
+const normalizeTactic = normalizeReviewTactic;
 
 /** Get child folder id by exact name. Shared Drive safe. */
 export async function getChildFolderId(
@@ -144,13 +121,14 @@ async function listNestedWordDocs(
 export async function listPortalFolderChildren(
   drive: drive_v3.Drive,
   folderIds: Iterable<string>,
+  standaloneFolderIds: ReadonlySet<string> = new Set(),
 ): Promise<PortalFolderChild[]> {
   const ids = [...new Set([...folderIds].map((id) => id.trim()).filter(Boolean))];
   const groups = await Promise.all(
     ids.map(async (folderId) => {
       try {
         const direct = await listPortalFolderChildrenOne(drive, folderId);
-        const nestedDocs = await listNestedWordDocs(drive, folderId);
+        const nestedDocs = standaloneFolderIds.has(folderId) ? [] : await listNestedWordDocs(drive, folderId);
         return [...direct, ...nestedDocs];
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -244,7 +222,7 @@ export async function listFilesInReviewVariantFolders(
         folderId,
       });
     }
-    const nestedDocs = await listNestedWordDocs(drive, folderId);
+    const nestedDocs = isStandaloneReviewTactic(tactic) ? [] : await listNestedWordDocs(drive, folderId);
     for (const doc of nestedDocs) {
       out.push({
         id: doc.id,
@@ -275,7 +253,7 @@ export async function getReviewFolderMap(
   if (!jobFolderId) return null;
 
   const map = new Map<string, string>();
-  for (const tactic of TACTICS) {
+  for (const tactic of VARIANT_REVIEW_TACTICS) {
     const tacticFolderId = await getChildFolderId(drive, jobFolderId, tactic);
     if (!tacticFolderId) return null;
     for (const variant of VARIANTS) {
@@ -284,6 +262,8 @@ export async function getReviewFolderMap(
       map.set(`${variant}:${tactic}`, variantFolderId);
     }
   }
+  const standalone = await getChildFolderId(drive, jobFolderId, PAUSE_AD_TACTIC);
+  if (standalone) map.set(`${STANDALONE_REVIEW_VARIANT}:${PAUSE_AD_TACTIC}`, standalone);
   return { map, jobFolderId };
 }
 
@@ -306,7 +286,7 @@ export async function getReviewFolderMapFromJobFolder(
   jobFolderId: string,
 ): Promise<ReviewFolderMapResult | null> {
   const map = new Map<string, string>();
-  for (const tactic of TACTICS) {
+  for (const tactic of VARIANT_REVIEW_TACTICS) {
     const tacticFolderId = await getChildFolderId(drive, jobFolderId, tactic);
     if (!tacticFolderId) return null;
     for (const variant of VARIANTS) {
@@ -315,6 +295,8 @@ export async function getReviewFolderMapFromJobFolder(
       map.set(`${variant}:${tactic}`, variantFolderId);
     }
   }
+  const standalone = await getChildFolderId(drive, jobFolderId, PAUSE_AD_TACTIC);
+  if (standalone) map.set(`${STANDALONE_REVIEW_VARIANT}:${PAUSE_AD_TACTIC}`, standalone);
   return { map, jobFolderId };
 }
 
@@ -340,6 +322,10 @@ export async function getReviewFolderMapFromJobFolderPartial(
   for (const tactic of TACTICS) {
     const tacticFolderId = await getChildFolderId(drive, jobFolderId, tactic);
     if (!tacticFolderId) continue;
+    if (isStandaloneReviewTactic(tactic)) {
+      map.set(`${STANDALONE_REVIEW_VARIANT}:${tactic}`, tacticFolderId);
+      continue;
+    }
     const childFolders = await listChildFolders(drive, tacticFolderId);
     for (const folder of childFolders) {
       const variant = detectVariantFromPath(folder.name);
@@ -384,6 +370,10 @@ export async function getReviewFolderMapFromJobFolderPartial(
       console.log(`[reviewFolders] Found tactic variation: "${folder.name}" → "${normalizedTactic}" (folderId=${folder.id})`);
       foundTactics.add(normalizedTactic);
 
+      if (isStandaloneReviewTactic(normalizedTactic)) {
+        map.set(`${STANDALONE_REVIEW_VARIANT}:${normalizedTactic}`, folder.id);
+        continue;
+      }
       const childFolders = await listChildFolders(drive, folder.id);
       for (const variantFolder of childFolders) {
         const variant = detectVariantFromPath(variantFolder.name);

@@ -2,6 +2,7 @@
 // Per-tactic approval + comments API for the Client Review Portal.
 // Token-only auth. Writes to the Project record's "Client Review Data" field (JSON blob).
 
+import { REVIEW_TACTICS } from '@/lib/review/reviewTactics';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveOsBaseId } from '@/lib/airtable/bases';
 import { AIRTABLE_TABLES } from '@/lib/airtable/tables';
@@ -17,10 +18,7 @@ import { createRecord } from '@/lib/airtable/client';
 export const dynamic = 'force-dynamic';
 
 const VALID_VARIANTS = new Set(['Prospecting', 'Retargeting']);
-const VALID_TACTICS = new Set([
-  'Display', 'Social', 'Video', 'Audio', 'OOH', 'PMAX', 'Geofence', 'Search',
-  'General', // variant-level feedback when no assets yet
-]);
+const VALID_TACTICS = new Set<string>([...REVIEW_TACTICS, 'General']);
 
 // ── In-memory rate limiter ──────────────────────────────────────────────────
 // Max 30 writes per token per 60-second window.

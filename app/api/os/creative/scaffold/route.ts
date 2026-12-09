@@ -25,6 +25,7 @@
 //   directly under it with name = Project Name (Job #). If omitted, Car Toys Projects
 //   folder is used (temporary per-client override).
 
+import { REVIEW_TACTICS, isStandaloneReviewTactic, STANDALONE_REVIEW_VARIANT } from '@/lib/review/reviewTactics';
 import { randomBytes } from 'crypto';
 import { NextResponse } from 'next/server';
 import { google } from 'googleapis';
@@ -50,7 +51,7 @@ const COMPANY_FIELD_CANDIDATES = ['Client', 'Company'] as const;
 const VARIANTS = ['Prospecting', 'Retargeting'] as const;
 
 /** Canonical tactic list — top-level folders under job folder. Order matches folder tree. */
-const TACTICS = ['Audio', 'Display', 'Geofence', 'OOH', 'PMAX', 'Social', 'Video', 'Search'] as const;
+const TACTICS = REVIEW_TACTICS;
 
 /** Car Toys client Projects folder ID. Used when clientProjectsFolderId is not provided (temporary). */
 const CAR_TOYS_PROJECTS_FOLDER_ID = '1NLCt-piSxfAFeeINuFyzb3Pxp-kKXTw_';
@@ -476,6 +477,14 @@ export async function POST(req: Request) {
     );
     const tacticRowsArrays = await Promise.all(
       TACTICS.map(async (tactic, i) => {
+        if (isStandaloneReviewTactic(tactic)) {
+          return [{
+            variant: STANDALONE_REVIEW_VARIANT,
+            tactic,
+            folderId: tacticFolders[i].id,
+            folderUrl: folderUrl(tacticFolders[i].id),
+          }];
+        }
         const variantFolders = await Promise.all(
           VARIANTS.map((v) => getOrCreateFolderCached(drive, tacticFolders[i].id, v, cache)),
         );
@@ -705,7 +714,7 @@ async function backfillMissingVariants(
     const prospectingKey = `Prospecting:${tactic}`;
     const retargetingKey = `Retargeting:${tactic}`;
 
-    if (!existingKeys.has(retargetingKey)) {
+    if (!isStandaloneReviewTactic(tactic) && !existingKeys.has(retargetingKey)) {
       let folderId = '';
       let folderUrlValue = '';
       try {
@@ -751,7 +760,7 @@ async function backfillMissingVariants(
       try {
         const tacticFolder = await findChildFolder(drive, jobFolderId, tactic);
         if (tacticFolder) {
-          const variantFolder = await findChildFolder(drive, tacticFolder.id, 'Prospecting');
+          const variantFolder = isStandaloneReviewTactic(tactic) ? tacticFolder : await findChildFolder(drive, tacticFolder.id, 'Prospecting');
           if (variantFolder) {
             folderId = variantFolder.id;
             folderUrlValue = `https://drive.google.com/drive/folders/${variantFolder.id}`;

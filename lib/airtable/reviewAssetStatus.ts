@@ -8,6 +8,7 @@
 //   deliveredFolderId: string nullable — "Delivered Folder ID" (optional, Drive folder of delivery run)
 //   Delivery Batch ID: existing link/reference to batch/group
 
+import { isStandaloneReviewTactic, PAUSE_AD_TACTIC, STANDALONE_REVIEW_VARIANT } from '@/lib/review/reviewTactics';
 import { getProjectsBase } from '@/lib/airtable';
 import { airtableFetch } from '@/lib/airtable/airtableFetch';
 import { fetchWithRetry } from '@/lib/airtable/client';
@@ -1096,6 +1097,23 @@ export interface EnsureCrasRecordResult {
   existingFields?: Record<string, unknown>;
 }
 
+async function reconcileStandaloneReviewClassification(
+  existing: { id: string; fields: Record<string, unknown> },
+  tactic: string,
+  variant: string,
+): Promise<boolean> {
+  if (!isStandaloneReviewTactic(tactic) || variant !== STANDALONE_REVIEW_VARIANT) return false;
+  if (existing.fields.Tactic === PAUSE_AD_TACTIC && existing.fields.Variant === STANDALONE_REVIEW_VARIANT) return false;
+  // Preserve all review, delivery and visibility fields. This repair is idempotent.
+  await getProjectsBase()(TABLE).update(existing.id, {
+    Tactic: PAUSE_AD_TACTIC,
+    Variant: STANDALONE_REVIEW_VARIANT,
+  });
+  existing.fields.Tactic = PAUSE_AD_TACTIC;
+  existing.fields.Variant = STANDALONE_REVIEW_VARIANT;
+  return true;
+}
+
 export async function ensureCrasRecord(args: EnsureCrasRecordArgs): Promise<EnsureCrasRecordResult> {
   const existing = await findExisting(args.token, args.driveFileId);
   if (existing) return { created: false, recordId: existing.id, existingFields: existing.fields };
@@ -1206,7 +1224,7 @@ export async function batchEnsureCrasRecords(
   projectId: string,
   assets: Array<{ fileId: string; filename?: string; tactic: string; variant: string }>,
   options?: { folderIds?: string[] } // Optional: folder IDs for logging
-): Promise<{ created: number; errors: number; skipped: number }> {
+): Promise<{ created: number; errors: number; skipped: number; reclassified?: number }> {
   if (assets.length === 0) {
     console.log('[batchEnsureCrasRecords] No assets provided, skipping');
     return { created: 0, errors: 0, skipped: 0 };
@@ -1256,11 +1274,23 @@ export async function batchEnsureCrasRecords(
     }
   }
 
+  let reclassified = 0;
   const toCreate: Array<{ fileId: string; filename?: string; tactic: string; variant: string }> = [];
   for (const asset of assets) {
     // Dedupe on Drive file id only. A Word doc in the folder must get its own
     // row even when another asset shares the title.
     if (existingMap.has(asset.fileId)) {
+      if (isStandaloneReviewTactic(asset.tactic)) {
+        try {
+          const existing = await findExisting(token, asset.fileId);
+          if (existing && await reconcileStandaloneReviewClassification(existing, asset.tactic, asset.variant)) {
+            reclassified++;
+          }
+        } catch (err) {
+          console.warn('[batchEnsureCrasRecords] Pause Ad classification repair failed:', err instanceof Error ? err.message : err);
+          errors++;
+        }
+      }
       skipped++;
       continue;
     }
@@ -1275,14 +1305,14 @@ export async function batchEnsureCrasRecords(
       recordsSkipped: skipped,
       recordsErrors: errors,
     });
-    return { created: 0, errors, skipped };
+    return { created: 0, errors, skipped, reclassified };
   }
 
   if (skipWrites && !linkProject) {
     console.error(
       '[batchEnsureCrasRecords] Token is lookup-only (link Project to fill it) but Projects base ≠ OS base — cannot create CRAS rows.',
     );
-    return { created: 0, errors: errors + toCreate.length, skipped };
+    return { created: 0, errors: errors + toCreate.length, skipped, reclassified };
   }
 
   const CREATE_BATCH_SIZE = 10;
@@ -1349,7 +1379,7 @@ export async function batchEnsureCrasRecords(
     recordsErrors: errors,
   });
 
-  return { created, errors, skipped };
+  return { created, errors, skipped, reclassified };
 }
 
 /**

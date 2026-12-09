@@ -14,8 +14,10 @@ import { batchEnsureCrasRecords, listAssetStatuses } from '@/lib/airtable/review
 import { enrichReviewSectionsFromCras } from '@/lib/review/enrichReviewSectionsFromCras';
 import { requestReviewMuxBackfill } from '@/lib/review/requestMuxBackfill';
 import { expandHtml5DeliveryFiles } from '@/lib/review/html5DeliveryPackage';
+import { REVIEW_TACTICS, PAUSE_AD_TACTIC, STANDALONE_REVIEW_VARIANT, isStandaloneReviewTactic } from '@/lib/review/reviewTactics';
 import {
   getReviewFolderMapFromJobFolderPartial,
+  getChildFolderId,
   getReviewFolderMapFromClientProjectsFolder,
 } from '@/lib/review/reviewFolders';
 import ReviewPortalClient from './ReviewPortalClient';
@@ -27,7 +29,7 @@ export const revalidate = 0;
 // Whitelist of allowed folders for client portal display
 // Only these variants will be visible; all other folders (internal, production, delivery) are filtered out
 const VARIANTS = ['Prospecting', 'Retargeting'] as const;
-const TACTICS = ['Audio', 'Display', 'Geofence', 'OOH', 'PMAX', 'Social', 'Video', 'Search'] as const;
+const TACTICS = REVIEW_TACTICS;
 
 interface ReviewAsset {
   fileId: string;
@@ -215,12 +217,25 @@ export default async function ReviewPage({
     }
   }
 
+  // Pause Ad files can live directly in their own job-level folder even
+  // when older projects already have Creative Review Sets for other tactics.
+  const pauseKey = `${STANDALONE_REVIEW_VARIANT}:${PAUSE_AD_TACTIC}`;
+  if (!folderMap.has(pauseKey) && project.jobFolderId) {
+    try {
+      const pauseFolderId = await getChildFolderId(drive, project.jobFolderId, PAUSE_AD_TACTIC);
+      if (pauseFolderId) folderMap.set(pauseKey, { folderId: pauseFolderId });
+    } catch (err) {
+      console.warn('[review/page] Pause Ad folder discovery failed:', err instanceof Error ? err.message : err);
+    }
+  }
+
   // For each variant×tactic, list all files from the folder
   let sections: TacticSectionData[] = [];
   const allAssetsForCras: Array<{ fileId: string; filename: string; tactic: string; variant: string }> = [];
 
   for (const variant of VARIANTS) {
     for (const tactic of TACTICS) {
+      if (isStandaloneReviewTactic(tactic) && variant !== STANDALONE_REVIEW_VARIANT) continue;
       const folderInfo = folderMap.get(`${variant}:${tactic}`);
       if (!folderInfo) {
         sections.push({ variant, tactic, assets: [], fileCount: 0 });

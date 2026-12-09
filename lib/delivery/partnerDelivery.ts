@@ -42,6 +42,7 @@ import {
 import { resolveReviewProject } from '@/lib/review/resolveProject';
 import { parseHtml5PortalFileId } from '@/lib/review/html5PortalIds';
 import { loadHtml5PackageBuffer, readHtml5InnerZip } from '@/lib/review/html5DeliveryPackage';
+import { standaloneDeliveryTactic } from '@/lib/review/reviewTactics';
 import type { drive_v3 } from 'googleapis';
 import type { OAuth2Client } from 'google-auth-library';
 
@@ -358,18 +359,25 @@ export async function runPartnerDelivery(
         variantName = variantMeta.data.name ?? null; // Use verbatim name from Drive
         console.log(`[delivery/partner] ${requestId} Derived VARIANT from file parent: "${variantName}" (id: ${parents[0]})`);
         
-        // Get parent's parent (tactic)
-        const variantParents = variantMeta.data.parents ?? [];
-        if (variantParents.length > 0) {
-          const tacticMeta = await drive.files.get({
-            fileId: variantParents[0],
-            fields: 'id,name',
-            supportsAllDrives: true,
-          });
-          tacticName = tacticMeta.data.name ?? null; // Use verbatim name from Drive
-          console.log(`[delivery/partner] ${requestId} Derived TACTIC from variant parent: "${tacticName}" (id: ${variantParents[0]})`);
+        const standaloneTactic = standaloneDeliveryTactic(variantName, record.tactic);
+        if (standaloneTactic) {
+          tacticName = standaloneTactic;
+          variantName = null;
+          sourceVariantFolderId = null; // deliver this file only; no production-folder copies
         } else {
-          console.warn(`[delivery/partner] ${requestId} Variant folder has no parent - cannot derive tactic`);
+          // Get parent's parent (tactic)
+          const variantParents = variantMeta.data.parents ?? [];
+          if (variantParents.length > 0) {
+            const tacticMeta = await drive.files.get({
+              fileId: variantParents[0],
+              fields: 'id,name',
+              supportsAllDrives: true,
+            });
+            tacticName = tacticMeta.data.name ?? null; // Use verbatim name from Drive
+            console.log(`[delivery/partner] ${requestId} Derived TACTIC from variant parent: "${tacticName}" (id: ${variantParents[0]})`);
+          } else {
+            console.warn(`[delivery/partner] ${requestId} Variant folder has no parent - cannot derive tactic`);
+          }
         }
       } else {
         console.warn(`[delivery/partner] ${requestId} Source file has no parent - cannot derive variant/tactic`);
